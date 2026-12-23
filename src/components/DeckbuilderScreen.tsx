@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   computeColorIdentity,
   emptyBasicLands,
@@ -36,6 +36,17 @@ const PIP_COLORS: Record<string, string> = {
   G: 'pip-g',
 };
 
+function isTextInputTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT') {
+    return true;
+  }
+  if (target instanceof HTMLInputElement) {
+    return !['checkbox', 'radio', 'button', 'submit', 'reset', 'range'].includes(target.type);
+  }
+  return false;
+}
+
 function layoutKey(state: ClientStateSnapshot): string {
   const signature = state.self.pool
     .slice(0, 6)
@@ -44,50 +55,116 @@ function layoutKey(state: ClientStateSnapshot): string {
   return `cmdDraft.deck.${state.self.playerId}.${signature}`;
 }
 
+function frontTypeLine(card: CardInstance): string {
+  return (card.metadata?.typeLine ?? '').split('//')[0];
+}
+
+function loadSavedLayout(
+  storageKey: string,
+  poolMap: Map<string, CardInstance>,
+): SavedDeckLayout {
+  const defaults: SavedDeckLayout = {
+    commanderIds: [],
+    sideboardIds: [],
+    basicLands: emptyBasicLands(),
+    deckName: 'Commander Draft Deck',
+  };
+  try {
+    const raw = localStorage.getItem(storageKey);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw) as Partial<SavedDeckLayout>;
+    return {
+      commanderIds: Array.isArray(parsed.commanderIds)
+        ? parsed.commanderIds.filter((id) => poolMap.has(id))
+        : [],
+      sideboardIds: Array.isArray(parsed.sideboardIds)
+        ? parsed.sideboardIds.filter((id) => poolMap.has(id))
+        : [],
+      basicLands: { ...emptyBasicLands(), ...(parsed.basicLands ?? {}) },
+      deckName: parsed.deckName || 'Commander Draft Deck',
+    };
+  } catch {
+    return defaults;
+  }
+}
+
 export function DeckbuilderScreen({ state, onReturnToLobby }: DeckbuilderScreenProps) {
   const pool = state.self.pool;
   const poolMap = useMemo(() => new Map(pool.map((c) => [c.instanceId, c])), [pool]);
   const storageKey = useMemo(() => layoutKey(state), [state]);
 
-  const [commanderIds, setCommanderIds] = useState<string[]>([]);
-  const [sideboardIds, setSideboardIds] = useState<string[]>([]);
-  const [basicLands, setBasicLands] = useState<Record<BasicLandName, number>>(emptyBasicLands);
-  const [deckName, setDeckName] = useState('Commander Draft Deck');
+  const initialLayout = useMemo(() => loadSavedLayout(storageKey, poolMap), []);
+  const [commanderIds, setCommanderIds] = useState<string[]>(initialLayout.commanderIds);
+  const [sideboardIds, setSideboardIds] = useState<string[]>(initialLayout.sideboardIds);
+  const [basicLands, setBasicLands] = useState<Record<BasicLandName, number>>(
+    initialLayout.basicLands,
+  );
+  const [deckName, setDeckName] = useState(initialLayout.deckName);
+  const hydratedKeyRef = useRef(storageKey);
   const [commanderInSideboard, setCommanderInSideboard] = useState(true);
   const [includeUnusedInSideboard, setIncludeUnusedInSideboard] = useState(false);
   const [viewMode, setViewMode] = useState<'curve' | 'grid'>('curve');
   const [inspectedCard, setInspectedCard] = useState<CardInstance | null>(null);
+  const [hoveredCard, setHoveredCard] = useState<CardInstance | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
 
-  // Restore saved deck edits for this exact drafted pool
+  // Restore saved deck edits if the active pool storageKey changes after mount
   useEffect(() => {
-    try {
-      const raw = localStorage.getItem(storageKey);
-      if (raw) {
-        const parsed = JSON.parse(raw) as SavedDeckLayout;
-        setCommanderIds(parsed.commanderIds.filter((id) => poolMap.has(id)));
-        setSideboardIds(parsed.sideboardIds.filter((id) => poolMap.has(id)));
-        setBasicLands({ ...emptyBasicLands(), ...parsed.basicLands });
-        setDeckName(parsed.deckName || 'Commander Draft Deck');
-      }
-    } catch {
-      // Ignore corrupt localStorage
-    }
+    if (hydratedKeyRef.current === storageKey) return;
+    const saved = loadSavedLayout(storageKey, poolMap);
+    hydratedKeyRef.current = storageKey;
+    setCommanderIds(saved.commanderIds);
+    setSideboardIds(saved.sideboardIds);
+    setBasicLands(saved.basicLands);
+    setDeckName(saved.deckName);
   }, [storageKey, poolMap]);
 
   useEffect(() => {
-    const payload: SavedDeckLayout = {
-      commanderIds,
-      sideboardIds,
-      basicLands,
-      deckName,
-    };
-    localStorage.setItem(storageKey, JSON.stringify(payload));
+    if (hydratedKeyRef.current !== storageKey) return;
+    try {
+      const payload: SavedDeckLayout = {
+        commanderIds,
+        sideboardIds,
+        basicLands,
+        deckName,
+      };
+      localStorage.setItem(storageKey, JSON.stringify(payload));
+    } catch {
+      // Ignore storage quota or access errors
+    }
   }, [storageKey, commanderIds, sideboardIds, basicLands, deckName]);
 
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    setHoveredCard(null);
+  }, [viewMode]);
+
   const showToast = (msg: string) => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
     setToast(msg);
-    window.setTimeout(() => setToast(null), 2600);
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, 2600);
+  };
+
+  const handleCardHover = (card: CardInstance) => {
+    setHoveredCard(card);
+    setInspectedCard(card);
+  };
+
+  const handleCardHoverEnd = (card: CardInstance) => {
+    setHoveredCard((prev) => (prev?.instanceId === card.instanceId ? null : prev));
   };
 
   const commanders = useMemo(
@@ -122,6 +199,11 @@ export function DeckbuilderScreen({ state, onReturnToLobby }: DeckbuilderScreenP
     return mainboard.filter((c) => !isCardLegalInIdentity(c, colorIdentity));
   }, [mainboard, commanders.length, colorIdentity]);
 
+  const resolvedInspectedCard = useMemo(() => {
+    if (!inspectedCard) return null;
+    return poolMap.get(inspectedCard.instanceId) ?? inspectedCard;
+  }, [inspectedCard, poolMap]);
+
   const cmcBuckets = useMemo(() => {
     const buckets: Record<string, CardInstance[]> = {
       '0-1': [],
@@ -133,8 +215,7 @@ export function DeckbuilderScreen({ state, onReturnToLobby }: DeckbuilderScreenP
       Lands: [],
     };
     for (const card of mainboard) {
-      const typeLine = card.metadata?.typeLine ?? '';
-      if (typeLine.includes('Land')) {
+      if (frontTypeLine(card).includes('Land')) {
         buckets.Lands.push(card);
         continue;
       }
@@ -153,14 +234,14 @@ export function DeckbuilderScreen({ state, onReturnToLobby }: DeckbuilderScreenP
     let creatures = 0;
     let lands = totalBasics;
     let noncreature = 0;
-    for (const c of mainboard) {
-      const t = c.metadata?.typeLine ?? '';
+    for (const c of [...commanders, ...mainboard]) {
+      const t = frontTypeLine(c);
       if (t.includes('Land')) lands++;
       else if (t.includes('Creature')) creatures++;
       else noncreature++;
     }
     return { creatures, noncreature, lands };
-  }, [mainboard, totalBasics]);
+  }, [commanders, mainboard, totalBasics]);
 
   const toggleCommander = (card: CardInstance) => {
     setCommanderIds((prev) => {
@@ -173,9 +254,11 @@ export function DeckbuilderScreen({ state, onReturnToLobby }: DeckbuilderScreenP
       return [...prev, card.instanceId];
     });
     setSideboardIds((prev) => prev.filter((id) => id !== card.instanceId));
+    setHoveredCard((prev) => (prev?.instanceId === card.instanceId ? null : prev));
   };
 
   const toggleSideboard = (card: CardInstance) => {
+    setHoveredCard((prev) => (prev?.instanceId === card.instanceId ? null : prev));
     if (commanderSet.has(card.instanceId)) {
       setCommanderIds((prev) => prev.filter((id) => id !== card.instanceId));
       setSideboardIds((prev) => [...prev, card.instanceId]);
@@ -190,9 +273,35 @@ export function DeckbuilderScreen({ state, onReturnToLobby }: DeckbuilderScreenP
 
   const moveOffColorToSideboard = () => {
     const ids = offColorMainboard.map((c) => c.instanceId);
+    const movedSet = new Set(ids);
     setSideboardIds((prev) => Array.from(new Set([...prev, ...ids])));
+    setHoveredCard((prev) => (prev && movedSet.has(prev.instanceId) ? null : prev));
     showToast(`Moved ${ids.length} off-color card(s) to sideboard.`);
   };
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key.toLowerCase() !== 'c') return;
+      if (isTextInputTarget(e.target) || isTextInputTarget(document.activeElement)) return;
+      if (!hoveredCard || !poolMap.has(hoveredCard.instanceId)) return;
+
+      const latestCard = poolMap.get(hoveredCard.instanceId);
+      if (!latestCard) return;
+
+      e.preventDefault();
+      const wasCommander = commanderSet.has(latestCard.instanceId);
+      toggleCommander(latestCard);
+      showToast(
+        wasCommander
+          ? `Removed "${latestCard.name}" from Commander Slot.`
+          : `Set "${latestCard.name}" as Commander.`,
+      );
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [hoveredCard, poolMap, commanderSet]);
 
   const adjustBasic = (land: BasicLandName, delta: number) => {
     setBasicLands((prev) => ({
@@ -312,7 +421,7 @@ export function DeckbuilderScreen({ state, onReturnToLobby }: DeckbuilderScreenP
                 <h3>Commander Slot</h3>
                 <div className="pip-row">
                   {commanders.length === 0 ? (
-                    <span className="muted-tiny">Click any card&apos;s inspector button</span>
+                    <span className="muted-tiny">Hover a card + <kbd className="kbd">C</kbd></span>
                   ) : colorIdentity.size === 0 ? (
                     <span className="pip pip-c">C</span>
                   ) : (
@@ -328,7 +437,7 @@ export function DeckbuilderScreen({ state, onReturnToLobby }: DeckbuilderScreenP
               <div className="commander-slots">
                 {commanders.length === 0 ? (
                   <div className="commander-empty">
-                    Select a Legendary Creature from your pool and click <strong>&ldquo;Set as Commander&rdquo;</strong> in the right inspector (supports up to 2 for Partner).
+                    Hover any card and press <kbd className="kbd">C</kbd>, or select it and click <strong>&ldquo;Set as Commander&rdquo;</strong> in the right inspector (supports up to 2 for Partner).
                   </div>
                 ) : (
                   commanders.map((cmd) => (
@@ -336,7 +445,8 @@ export function DeckbuilderScreen({ state, onReturnToLobby }: DeckbuilderScreenP
                       <CardTile
                         card={cmd}
                         isCommander
-                        onHover={setInspectedCard}
+                        onHover={handleCardHover}
+                        onHoverEnd={handleCardHoverEnd}
                         onClick={() => setInspectedCard(cmd)}
                       />
                     </div>
@@ -436,7 +546,7 @@ export function DeckbuilderScreen({ state, onReturnToLobby }: DeckbuilderScreenP
           <div className="pack-toolbar">
             <div className="pack-toolbar-left">
               <strong>Main Deck ({mainboard.length} drafted + {totalBasics} basics)</strong>
-              <span className="muted-tiny">Click a card to move to Sideboard / Cut</span>
+              <span className="muted-tiny">Click to Sideboard / Cut • Hover + <kbd className="kbd">C</kbd> for Commander</span>
               {offColorMainboard.length > 0 && (
                 <button
                   type="button"
@@ -485,7 +595,8 @@ export function DeckbuilderScreen({ state, onReturnToLobby }: DeckbuilderScreenP
                             <CardTile
                               card={card}
                               offColor={offColor}
-                              onHover={setInspectedCard}
+                              onHover={handleCardHover}
+                              onHoverEnd={handleCardHoverEnd}
                               onClick={() => {
                                 setInspectedCard(card);
                                 toggleSideboard(card);
@@ -508,7 +619,8 @@ export function DeckbuilderScreen({ state, onReturnToLobby }: DeckbuilderScreenP
                       key={card.instanceId}
                       card={card}
                       offColor={offColor}
-                      onHover={setInspectedCard}
+                      onHover={handleCardHover}
+                      onHoverEnd={handleCardHoverEnd}
                       onClick={() => {
                         setInspectedCard(card);
                         toggleSideboard(card);
@@ -524,7 +636,7 @@ export function DeckbuilderScreen({ state, onReturnToLobby }: DeckbuilderScreenP
           <section className="pool-drawer open">
             <div className="pool-drawer-header">
               <strong>Sideboard / Cut Cards ({sideboard.length})</strong>
-              <span className="muted-tiny">Click any card to move back into Main Deck</span>
+              <span className="muted-tiny">Click to move to Main Deck • Hover + <kbd className="kbd">C</kbd> for Commander</span>
             </div>
             <div className="pool-strip">
               {sideboard.length === 0 ? (
@@ -535,7 +647,8 @@ export function DeckbuilderScreen({ state, onReturnToLobby }: DeckbuilderScreenP
                     <CardTile
                       card={card}
                       dimmed
-                      onHover={setInspectedCard}
+                      onHover={handleCardHover}
+                      onHoverEnd={handleCardHoverEnd}
                       onClick={() => {
                         setInspectedCard(card);
                         toggleSideboard(card);
@@ -549,15 +662,15 @@ export function DeckbuilderScreen({ state, onReturnToLobby }: DeckbuilderScreenP
         </main>
 
         <CardInspector
-          card={inspectedCard}
+          card={resolvedInspectedCard}
           actionLabel={
-            inspectedCard
-              ? commanderSet.has(inspectedCard.instanceId)
+            resolvedInspectedCard
+              ? commanderSet.has(resolvedInspectedCard.instanceId)
                 ? 'Remove from Commander Slot'
                 : 'Set as Commander'
               : undefined
           }
-          onAction={inspectedCard ? () => toggleCommander(inspectedCard) : undefined}
+          onAction={resolvedInspectedCard ? () => toggleCommander(resolvedInspectedCard) : undefined}
         />
       </div>
     </div>

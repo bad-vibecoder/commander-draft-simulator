@@ -60,6 +60,20 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function normalizeLookupKey(name: string): string {
+  return name
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
+function makeFetchSignal(timeoutMs: number, signal?: AbortSignal): AbortSignal {
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  return signal ? AbortSignal.any([timeoutSignal, signal]) : timeoutSignal;
+}
+
 function mapScryfallCard(card: ScryfallCard): CardMetadata {
   const layout = card.layout ?? 'normal';
   const faces = card.card_faces ?? [];
@@ -127,6 +141,7 @@ export class ScryfallService {
   private readonly cachePath: string | null;
   private cache: Map<string, CardMetadata> = new Map();
   private loaded = false;
+  private saveQueue: Promise<void> = Promise.resolve();
 
   constructor(cacheDir?: string) {
     this.cachePath = cacheDir ? path.join(cacheDir, 'scryfall-cache.json') : null;
@@ -140,7 +155,12 @@ export class ScryfallService {
       const raw = await fs.readFile(this.cachePath, 'utf8');
       const parsed = JSON.parse(raw) as Record<string, CardMetadata>;
       for (const [k, v] of Object.entries(parsed)) {
-        this.cache.set(k.toLowerCase(), v);
+        const lower = k.toLowerCase();
+        this.cache.set(lower, v);
+        const norm = normalizeLookupKey(k);
+        if (!this.cache.has(norm)) {
+          this.cache.set(norm, v);
+        }
       }
     } catch {
       // Cache doesn't exist yet or is unreadable
@@ -149,22 +169,27 @@ export class ScryfallService {
 
   private async saveCache(): Promise<void> {
     if (!this.cachePath) return;
-    try {
-      await fs.mkdir(path.dirname(this.cachePath), { recursive: true });
-      const obj: Record<string, CardMetadata> = {};
-      for (const [k, v] of this.cache.entries()) {
-        obj[k] = v;
+    const cachePath = this.cachePath;
+    const run = async () => {
+      try {
+        await fs.mkdir(path.dirname(cachePath), { recursive: true });
+        const obj: Record<string, CardMetadata> = {};
+        for (const [k, v] of this.cache.entries()) {
+          obj[k] = v;
+        }
+        await fs.writeFile(cachePath, JSON.stringify(obj), 'utf8');
+      } catch {
+        // Non-fatal cache write failure
       }
-      await fs.writeFile(this.cachePath, JSON.stringify(obj), 'utf8');
-    } catch {
-      // Non-fatal cache write failure
-    }
+    };
+    this.saveQueue = this.saveQueue.then(run, run);
+    return this.saveQueue;
   }
 
   getCached(names: string[]): Record<string, CardMetadata> {
     const out: Record<string, CardMetadata> = {};
     for (const name of names) {
-      const hit = this.cache.get(name.toLowerCase());
+      const hit = this.cache.get(name.toLowerCase()) ?? this.cache.get(normalizeLookupKey(name));
       if (hit) out[name.toLowerCase()] = hit;
     }
     return out;
@@ -176,6 +201,7 @@ export class ScryfallService {
       progress: { resolved: number; total: number; missing: number },
       newlyResolved: Record<string, CardMetadata>,
     ) => void,
+    signal?: AbortSignal,
   ): Promise<{ catalog: Record<string, CardMetadata>; resolved: number; missing: number }> {
     await this.loadCache();
 
@@ -197,7 +223,7 @@ export class ScryfallService {
 
     for (const name of uniqueNames) {
       const key = name.toLowerCase();
-      const hit = this.cache.get(key);
+      const hit = this.cache.get(key) ?? this.cache.get(normalizeLookupKey(name));
       if (hit) {
         catalog[key] = hit;
         resolved++;
@@ -206,13 +232,28 @@ export class ScryfallService {
       }
     }
 
+    if (signal?.aborted) {
+      return { catalog, resolved, missing };
+    }
+
     if (resolved > 0) {
       onProgress?.({ resolved, total, missing }, catalog);
     }
 
     const notFoundNames: string[] = [];
+    const notFoundSeen = new Set<string>();
+    const queueNotFound = (name: string) => {
+      const norm = normalizeLookupKey(name);
+      if (!norm || notFoundSeen.has(norm)) return;
+      notFoundSeen.add(norm);
+      notFoundNames.push(name);
+    };
 
     for (let i = 0; i < uncached.length; i += CHUNK_SIZE) {
+      if (signal?.aborted) {
+        return { catalog, resolved, missing };
+      }
+
       const chunk = uncached.slice(i, i + CHUNK_SIZE);
       const batchUpdates: Record<string, CardMetadata> = {};
 
@@ -223,7 +264,7 @@ export class ScryfallService {
           body: JSON.stringify({
             identifiers: chunk.map((name) => ({ name })),
           }),
-          signal: AbortSignal.timeout(12000),
+          signal: makeFetchSignal(12000, signal),
         });
 
         if (!res.ok) {
@@ -231,7 +272,7 @@ export class ScryfallService {
         }
 
         const payload = (await res.json()) as ScryfallCollectionResponse;
-        const foundLower = new Set<string>();
+        const chunkResolvedByNorm = new Map<string, CardMetadata>();
 
         for (const card of payload.data ?? []) {
           const meta = mapScryfallCard(card);
@@ -239,35 +280,55 @@ export class ScryfallService {
           this.cache.set(nameKey, meta);
           catalog[nameKey] = meta;
           batchUpdates[nameKey] = meta;
-          foundLower.add(nameKey);
+          chunkResolvedByNorm.set(normalizeLookupKey(meta.name), meta);
 
-          const frontName = card.card_faces?.[0]?.name?.toLowerCase();
+          const frontName = card.card_faces?.[0]?.name;
           if (frontName) {
-            this.cache.set(frontName, meta);
-            catalog[frontName] = meta;
-            batchUpdates[frontName] = meta;
-            foundLower.add(frontName);
+            const frontKey = frontName.toLowerCase();
+            this.cache.set(frontKey, meta);
+            catalog[frontKey] = meta;
+            batchUpdates[frontKey] = meta;
+            chunkResolvedByNorm.set(normalizeLookupKey(frontName), meta);
+          }
+
+          const backName = card.card_faces?.[1]?.name;
+          if (backName) {
+            chunkResolvedByNorm.set(normalizeLookupKey(backName), meta);
           }
         }
 
         for (const nf of payload.not_found ?? []) {
           if (nf.name) {
-            notFoundNames.push(nf.name);
+            queueNotFound(nf.name);
           }
         }
 
         for (const name of chunk) {
-          if (foundLower.has(name.toLowerCase())) {
+          const key = name.toLowerCase();
+          const meta =
+            batchUpdates[key] ?? chunkResolvedByNorm.get(normalizeLookupKey(name));
+          if (meta) {
+            this.cache.set(key, meta);
+            catalog[key] = meta;
+            batchUpdates[key] = meta;
             resolved++;
+          } else {
+            queueNotFound(name);
           }
         }
       } catch {
+        if (signal?.aborted) {
+          return { catalog, resolved, missing };
+        }
         // Offline or Scryfall unavailable: treat remaining chunk items as missing gracefully
         missing += chunk.length;
         onProgress?.({ resolved, total, missing }, batchUpdates);
         continue;
       }
 
+      if (signal?.aborted) {
+        return { catalog, resolved, missing };
+      }
       onProgress?.({ resolved, total, missing }, batchUpdates);
       if (i + CHUNK_SIZE < uncached.length) {
         await sleep(REQUEST_DELAY_MS);
@@ -277,12 +338,18 @@ export class ScryfallService {
     // Fuzzy fallback for any cards not found in exact collection lookup (capped to avoid long stalls)
     const fuzzyTargets = notFoundNames.slice(0, 40);
     for (const name of fuzzyTargets) {
+      if (signal?.aborted) {
+        return { catalog, resolved, missing };
+      }
       await sleep(REQUEST_DELAY_MS);
+      if (signal?.aborted) {
+        return { catalog, resolved, missing };
+      }
       try {
         const url = `https://api.scryfall.com/cards/named?fuzzy=${encodeURIComponent(name)}`;
         const res = await fetch(url, {
           headers: { 'User-Agent': HEADERS['User-Agent'], Accept: 'application/json' },
-          signal: AbortSignal.timeout(8000),
+          signal: makeFetchSignal(8000, signal),
         });
         if (!res.ok) {
           missing++;
@@ -295,14 +362,22 @@ export class ScryfallService {
         const nameKey = meta.name.toLowerCase();
         this.cache.set(queryKey, meta);
         this.cache.set(nameKey, meta);
+        this.cache.set(normalizeLookupKey(name), meta);
         catalog[queryKey] = meta;
         catalog[nameKey] = meta;
         resolved++;
         onProgress?.({ resolved, total, missing }, { [queryKey]: meta, [nameKey]: meta });
       } catch {
+        if (signal?.aborted) {
+          return { catalog, resolved, missing };
+        }
         missing++;
         onProgress?.({ resolved, total, missing }, {});
       }
+    }
+
+    if (signal?.aborted) {
+      return { catalog, resolved, missing };
     }
 
     if (notFoundNames.length > fuzzyTargets.length) {

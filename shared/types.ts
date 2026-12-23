@@ -106,6 +106,7 @@ export interface ClientStateSnapshot {
   config: DraftConfig;
   currentRound: number;
   passDirection: PassDirection;
+  serverNowMs: number;
   players: PublicPlayerInfo[];
   importedCardCount: number;
   requiredCardCount: number;

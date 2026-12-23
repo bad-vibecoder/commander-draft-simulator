@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ClientStateSnapshot, DraftConfig } from '@shared/types';
 import { SAMPLE_CUBE_TEXT } from '@shared/sampleCube';
 
@@ -7,6 +7,7 @@ interface LobbyScreenProps {
   isHostingLocal: boolean;
   hostInfo: { port: number; tailscaleIp: string | null; lanIps: string[] } | null;
   error: string | null;
+  onClearError?: () => void;
   onUpdateConfig: (cfg: Partial<DraftConfig>) => void;
   onImportList: (rawText: string, filename?: string) => void;
   onToggleReady: () => void;
@@ -17,11 +18,74 @@ interface LobbyScreenProps {
   onLeave: () => void;
 }
 
+interface ConfigNumberInputProps {
+  id: string;
+  value: number;
+  min: number;
+  max: number;
+  disabled: boolean;
+  onCommit: (next: number) => void;
+}
+
+function ConfigNumberInput({
+  id,
+  value,
+  min,
+  max,
+  disabled,
+  onCommit,
+}: ConfigNumberInputProps) {
+  const [draft, setDraft] = useState(String(value));
+
+  useEffect(() => {
+    setDraft(String(value));
+  }, [value]);
+
+  const commit = () => {
+    const parsed = Number.parseInt(draft, 10);
+    if (Number.isNaN(parsed)) {
+      setDraft(String(value));
+      return;
+    }
+    const clamped = Math.max(min, Math.min(max, parsed));
+    setDraft(String(clamped));
+    if (clamped !== value) {
+      onCommit(clamped);
+    }
+  };
+
+  return (
+    <input
+      id={id}
+      type="number"
+      min={min}
+      max={max}
+      disabled={disabled}
+      value={draft}
+      onChange={(e) => {
+        const nextText = e.target.value;
+        setDraft(nextText);
+        const parsed = Number.parseInt(nextText, 10);
+        if (!Number.isNaN(parsed) && parsed >= min && parsed <= max && parsed !== value) {
+          onCommit(parsed);
+        }
+      }}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          e.currentTarget.blur();
+        }
+      }}
+    />
+  );
+}
+
 export function LobbyScreen({
   state,
   isHostingLocal,
   hostInfo,
   error,
+  onClearError,
   onUpdateConfig,
   onImportList,
   onToggleReady,
@@ -40,9 +104,11 @@ export function LobbyScreen({
     ? `${hostInfo.tailscaleIp ?? hostInfo.lanIps[0] ?? '127.0.0.1'}:${hostInfo.port}`
     : null;
 
+  const hasDisconnectedPlayer = state.players.some((p) => !p.isBot && !p.connected);
   const canStart =
     isHost &&
     state.players.length === state.config.playerCount &&
+    !hasDisconnectedPlayer &&
     state.importedCardCount >= state.requiredCardCount;
 
   const handleCopyInvite = async () => {
@@ -109,7 +175,21 @@ export function LobbyScreen({
         </div>
       </header>
 
-      {error && <div className="error-banner">{error}</div>}
+      {error && (
+        <div className="error-banner" role="alert">
+          <span>{error}</span>
+          {onClearError && (
+            <button
+              type="button"
+              className="error-dismiss"
+              aria-label="Dismiss error"
+              onClick={onClearError}
+            >
+              ×
+            </button>
+          )}
+        </div>
+      )}
 
       <div className="lobby-grid">
         {/* Left: Players & Seats */}
@@ -196,50 +276,46 @@ export function LobbyScreen({
             <div className="config-grid">
               <div className="field-row">
                 <label htmlFor="cfg-players">Players</label>
-                <input
+                <ConfigNumberInput
                   id="cfg-players"
-                  type="number"
                   min={2}
                   max={8}
                   disabled={!isHost}
                   value={state.config.playerCount}
-                  onChange={(e) => onUpdateConfig({ playerCount: Number(e.target.value) })}
+                  onCommit={(playerCount) => onUpdateConfig({ playerCount })}
                 />
               </div>
               <div className="field-row">
                 <label htmlFor="cfg-packs">Packs per Player</label>
-                <input
+                <ConfigNumberInput
                   id="cfg-packs"
-                  type="number"
                   min={1}
                   max={8}
                   disabled={!isHost}
                   value={state.config.packCount}
-                  onChange={(e) => onUpdateConfig({ packCount: Number(e.target.value) })}
+                  onCommit={(packCount) => onUpdateConfig({ packCount })}
                 />
               </div>
               <div className="field-row">
                 <label htmlFor="cfg-size">Cards per Pack</label>
-                <input
+                <ConfigNumberInput
                   id="cfg-size"
-                  type="number"
                   min={5}
                   max={30}
                   disabled={!isHost}
                   value={state.config.packSize}
-                  onChange={(e) => onUpdateConfig({ packSize: Number(e.target.value) })}
+                  onCommit={(packSize) => onUpdateConfig({ packSize })}
                 />
               </div>
               <div className="field-row">
                 <label htmlFor="cfg-picks">Picks per Pass</label>
-                <input
+                <ConfigNumberInput
                   id="cfg-picks"
-                  type="number"
                   min={1}
                   max={5}
                   disabled={!isHost}
                   value={state.config.picksPerPass}
-                  onChange={(e) => onUpdateConfig({ picksPerPass: Number(e.target.value) })}
+                  onCommit={(picksPerPass) => onUpdateConfig({ picksPerPass })}
                 />
               </div>
               <div className="field-row">
@@ -338,9 +414,11 @@ export function LobbyScreen({
             >
               {state.players.length < state.config.playerCount
                 ? `Waiting for ${state.config.playerCount - state.players.length} more player(s)`
-                : state.importedCardCount < state.requiredCardCount
-                  ? `Need ${state.requiredCardCount - state.importedCardCount} more card(s)`
-                  : 'Start Commander Draft'}
+                : hasDisconnectedPlayer
+                  ? 'Waiting for disconnected player(s)…'
+                  : state.importedCardCount < state.requiredCardCount
+                    ? `Need ${state.requiredCardCount - state.importedCardCount} more card(s)`
+                    : 'Start Commander Draft'}
             </button>
           )}
         </div>

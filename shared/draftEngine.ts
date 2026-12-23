@@ -147,6 +147,25 @@ export class DraftEngine {
     return `Bot ${this.players.length + 1}`;
   }
 
+  private makeUniqueName(baseName: string, excludePlayerId?: string): string {
+    const taken = new Set(
+      this.players
+        .filter((p) => p.id !== excludePlayerId)
+        .map((p) => p.name.toLowerCase()),
+    );
+    if (!taken.has(baseName.toLowerCase())) {
+      return baseName;
+    }
+    let n = 2;
+    while (true) {
+      const candidate = `${baseName.slice(0, 24).trimEnd()} ${n}`;
+      if (!taken.has(candidate.toLowerCase())) {
+        return candidate;
+      }
+      n++;
+    }
+  }
+
   addOrReconnectPlayer(
     name: string,
     sessionToken?: string,
@@ -157,21 +176,9 @@ export class DraftEngine {
       const existing = this.players.find((p) => p.sessionToken === sessionToken && !p.isBot);
       if (existing) {
         existing.connected = true;
-        existing.name = cleanName;
+        existing.name = this.makeUniqueName(cleanName, existing.id);
         return { playerId: existing.id, sessionToken: existing.sessionToken, reconnected: true };
       }
-    }
-
-    const disconnectedByName = this.players.find(
-      (p) => !p.isBot && !p.connected && p.name.toLowerCase() === cleanName.toLowerCase(),
-    );
-    if (disconnectedByName) {
-      disconnectedByName.connected = true;
-      return {
-        playerId: disconnectedByName.id,
-        sessionToken: disconnectedByName.sessionToken,
-        reconnected: true,
-      };
     }
 
     if (this.phase !== 'lobby') {
@@ -185,7 +192,7 @@ export class DraftEngine {
     const isFirstHuman = !this.players.some((p) => p.isHost);
     const player: InternalPlayer = {
       id: randomUUID(),
-      name: cleanName,
+      name: this.makeUniqueName(cleanName),
       seat: this.players.length,
       sessionToken: randomUUID(),
       connected: true,
@@ -215,7 +222,10 @@ export class DraftEngine {
     const [removed] = this.players.splice(idx, 1);
     if (removed.isHost) {
       const nextHuman = this.players.find((p) => !p.isBot);
-      if (nextHuman) nextHuman.isHost = true;
+      if (nextHuman) {
+        nextHuman.isHost = true;
+        nextHuman.ready = true;
+      }
     }
     this.reindexSeats();
   }
@@ -317,6 +327,12 @@ export class DraftEngine {
     if (this.players.length !== this.config.playerCount) {
       throw new Error(
         `Waiting for players: ${this.players.length}/${this.config.playerCount} seated. Add bots or adjust player count.`,
+      );
+    }
+    const disconnected = this.players.filter((p) => !p.isBot && !p.connected);
+    if (disconnected.length > 0) {
+      throw new Error(
+        `Cannot start draft while player(s) are disconnected: ${disconnected.map((p) => p.name).join(', ')}.`,
       );
     }
 
@@ -559,6 +575,15 @@ export class DraftEngine {
     this.phase = 'lobby';
     this.currentRound = 0;
     this.packsByRound = [];
+    this.players = this.players.filter((p) => p.isBot || p.connected);
+    if (!this.players.some((p) => p.isHost)) {
+      const nextHuman = this.players.find((p) => !p.isBot);
+      if (nextHuman) {
+        nextHuman.isHost = true;
+        nextHuman.ready = true;
+      }
+    }
+    this.reindexSeats();
     for (const p of this.players) {
       p.packQueue = [];
       p.pool = [];
@@ -602,6 +627,7 @@ export class DraftEngine {
       config: { ...this.config },
       currentRound: this.currentRound,
       passDirection: this.getPassDirection(),
+      serverNowMs: this.now(),
       players: this.players.map((p) => this.toPublicPlayerInfo(p)),
       importedCardCount: this.getImportedCardCount(),
       requiredCardCount: this.getRequiredCardCount(),

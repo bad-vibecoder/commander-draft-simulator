@@ -10,8 +10,15 @@ interface HomeScreenProps {
   networkAddresses: NetworkAddresses;
   status: string;
   error: string | null;
+  onClearError?: () => void;
   onHost: (name: string, port: number) => void;
   onJoin: (name: string, host: string, port: number) => void;
+}
+
+function parsePort(raw: string): number {
+  const num = Number.parseInt(raw, 10);
+  if (Number.isNaN(num)) return 4242;
+  return Math.max(1024, Math.min(65535, num));
 }
 
 export function HomeScreen({
@@ -19,13 +26,14 @@ export function HomeScreen({
   networkAddresses,
   status,
   error,
+  onClearError,
   onHost,
   onJoin,
 }: HomeScreenProps) {
   const [name, setName] = useState(defaults.playerName || '');
-  const [hostPort, setHostPort] = useState(defaults.lastPort || 4242);
+  const [hostPort, setHostPort] = useState(String(defaults.lastPort || 4242));
   const [joinIp, setJoinIp] = useState(defaults.lastHost || '');
-  const [joinPort, setJoinPort] = useState(defaults.lastPort || 4242);
+  const [joinPort, setJoinPort] = useState(String(defaults.lastPort || 4242));
 
   const busy = status === 'connecting' || status === 'reconnecting';
   const effectiveName = name.trim() || 'Player';
@@ -53,7 +61,21 @@ export function HomeScreen({
         />
       </div>
 
-      {error && <div className="error-banner">{error}</div>}
+      {error && (
+        <div className="error-banner" role="alert">
+          <span>{error}</span>
+          {onClearError && (
+            <button
+              type="button"
+              className="error-dismiss"
+              aria-label="Dismiss error"
+              onClick={onClearError}
+            >
+              ×
+            </button>
+          )}
+        </div>
+      )}
 
       <div className="home-cards">
         <section className="panel home-card">
@@ -90,7 +112,8 @@ export function HomeScreen({
               min={1024}
               max={65535}
               value={hostPort}
-              onChange={(e) => setHostPort(Number(e.target.value) || 4242)}
+              onChange={(e) => setHostPort(e.target.value)}
+              onBlur={() => setHostPort(String(parsePort(hostPort)))}
             />
           </div>
 
@@ -98,7 +121,11 @@ export function HomeScreen({
             type="button"
             className="btn btn-primary btn-lg btn-block"
             disabled={busy}
-            onClick={() => onHost(effectiveName, hostPort)}
+            onClick={() => {
+              const port = parsePort(hostPort);
+              setHostPort(String(port));
+              onHost(effectiveName, port);
+            }}
           >
             {busy ? 'Starting Server…' : 'Host New Draft'}
           </button>
@@ -132,7 +159,8 @@ export function HomeScreen({
               min={1024}
               max={65535}
               value={joinPort}
-              onChange={(e) => setJoinPort(Number(e.target.value) || 4242)}
+              onChange={(e) => setJoinPort(e.target.value)}
+              onBlur={() => setJoinPort(String(parsePort(joinPort)))}
             />
           </div>
 
@@ -140,7 +168,11 @@ export function HomeScreen({
             type="button"
             className="btn btn-secondary btn-lg btn-block"
             disabled={busy || !joinIp.trim()}
-            onClick={() => onJoin(effectiveName, joinIp, joinPort)}
+            onClick={() => {
+              const port = parsePort(joinPort);
+              setJoinPort(String(port));
+              onJoin(effectiveName, joinIp, port);
+            }}
           >
             {busy ? 'Connecting…' : 'Join Draft Table'}
           </button>

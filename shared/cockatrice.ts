@@ -153,17 +153,22 @@ export function suggestBasicLands(
   const needed = Math.max(0, targetDeckSize - mainboard.length - commanders.length);
   if (needed === 0) return result;
 
+  const allowedColors = commanders.length > 0 ? computeColorIdentity(commanders) : null;
   const pipCounts: Record<string, number> = { W: 0, U: 0, B: 0, R: 0, G: 0 };
   const pipRegex = /\{([^}]+)\}/g;
 
   for (const card of [...commanders, ...mainboard]) {
     const manaCost = card.metadata?.manaCost ?? '';
+    pipRegex.lastIndex = 0;
     let match: RegExpExecArray | null;
     while ((match = pipRegex.exec(manaCost)) !== null) {
       const symbol = match[1].toUpperCase();
-      for (const ch of symbol) {
-        if (ch in pipCounts) {
-          pipCounts[ch] += symbol.includes('/') ? 0.5 : 1;
+      const matchedColors = Array.from(symbol).filter((ch) => ch in pipCounts);
+      if (matchedColors.length === 0) continue;
+      const weight = matchedColors.length > 1 ? 0.5 : 1;
+      for (const ch of matchedColors) {
+        if (!allowedColors || allowedColors.has(ch)) {
+          pipCounts[ch] += weight;
         }
       }
     }

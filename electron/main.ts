@@ -131,14 +131,22 @@ app.whenReady().then(() => {
 });
 
 app.on('window-all-closed', () => {
+  if (draftServer) {
+    void draftServer.stop();
+    draftServer = null;
+  }
   if (process.platform !== 'darwin') {
     app.quit();
   }
 });
 
-app.on('before-quit', () => {
+app.on('before-quit', (event) => {
   if (draftServer) {
-    void draftServer.stop();
+    event.preventDefault();
+    const srv = draftServer;
     draftServer = null;
+    void srv.stop().finally(() => {
+      app.quit();
+    });
   }
 });

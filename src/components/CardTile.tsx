@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { CardInstance } from '@shared/types';
 
 interface CardTileProps {
@@ -10,6 +10,7 @@ interface CardTileProps {
   badgeText?: string;
   onClick?: () => void;
   onHover?: (card: CardInstance) => void;
+  onHoverEnd?: (card: CardInstance) => void;
   onContextMenu?: (e: React.MouseEvent) => void;
 }
 
@@ -37,6 +38,7 @@ export function CardTile({
   badgeText,
   onClick,
   onHover,
+  onHoverEnd,
   onContextMenu,
 }: CardTileProps) {
   const [flipped, setFlipped] = useState(false);
@@ -46,6 +48,14 @@ export function CardTile({
   const activeUrl = flipped ? meta?.backImageUrl : meta?.imageUrl;
   const hasBackFace = Boolean(meta?.backImageUrl);
   const showImage = Boolean(activeUrl) && !imgFailed;
+
+  useEffect(() => {
+    setFlipped(false);
+  }, [card.instanceId]);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [activeUrl]);
 
   return (
     <div
@@ -60,6 +70,7 @@ export function CardTile({
         .join(' ')}
       onClick={onClick}
       onMouseEnter={() => onHover?.(card)}
+      onMouseLeave={() => onHoverEnd?.(card)}
       onContextMenu={onContextMenu}
       role="button"
       tabIndex={0}

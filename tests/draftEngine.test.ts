@@ -131,4 +131,48 @@ describe('DraftEngine', () => {
     expect(engine.pickForBot(bot.id)).toBe(true);
     expect(engine.getClientState(bot.id).self.pool.length).toBe(2);
   });
+
+  it('prevents tokenless hijacking, deduplicates names, promotes ready host, and prunes disconnected seats on returnToLobby', () => {
+    const fixedNow = 1_700_000_000_000;
+    const engine = new DraftEngine({ rng: makeSeededRng(12), now: () => fixedNow });
+    engine.updateConfig({ playerCount: 3, packCount: 1, packSize: 6, picksPerPass: 1 });
+
+    const p1 = engine.addOrReconnectPlayer('Alice');
+    const p2 = engine.addOrReconnectPlayer('Alice'); // duplicate name
+    const p3 = engine.addOrReconnectPlayer('Bob');
+
+    expect(engine.getPlayerById(p2.playerId)?.name).toBe('Alice 2');
+    expect(engine.getClientState(p1.playerId).serverNowMs).toBe(fixedNow);
+
+    // Host leaves lobby -> next human becomes host AND ready
+    engine.removePlayerInLobby(p1.playerId);
+    const promoted = engine.getPlayerById(p2.playerId);
+    expect(promoted?.isHost).toBe(true);
+    expect(promoted?.ready).toBe(true);
+
+    // Re-add a third player and start draft
+    engine.addOrReconnectPlayer('Charlie');
+    engine.importCardList(SAMPLE_CUBE_CARDS.slice(0, 18).map((name) => ({ name, count: 1 })));
+    engine.startDraft();
+
+    // Disconnect Bob mid-draft
+    engine.markDisconnected(p3.playerId);
+
+    // Tokenless reconnect attempt with Bob's name must be rejected
+    expect(() => engine.addOrReconnectPlayer('Bob')).toThrow(/already in progress/i);
+
+    // Returning to lobby prunes disconnected Bob and reindexes seats
+    engine.returnToLobby();
+    expect(engine.getPlayerIds().includes(p3.playerId)).toBe(false);
+    expect(engine.getPlayerIds().length).toBe(2);
+
+    // If a player disconnects during lobby return edge case, startDraft rejects them
+    engine.addBot();
+    const charlieId = engine.getPlayerIds().find((id) => {
+      const info = engine.getPlayerById(id);
+      return info && info.name === 'Charlie';
+    })!;
+    engine.markDisconnected(charlieId);
+    expect(() => engine.startDraft()).toThrow(/disconnected/i);
+  });
 });

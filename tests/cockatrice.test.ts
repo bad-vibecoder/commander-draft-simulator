@@ -106,4 +106,32 @@ describe('Cockatrice Exporter & Helpers', () => {
     expect(suggested.Plains).toBeGreaterThan(suggested.Swamp);
     expect(suggested.Island).toBe(0);
   });
+
+  it('ignores off-color mainboard pips, supports colorless commanders, and weights hybrid/Phyrexian accurately', () => {
+    const cmdr = makeCard('1', 'Teysa Karlov', ['W', 'B'], '{2}{W}{B}');
+    const mainboard = [
+      makeCard('a', 'Off-color UUU', ['U'], '{U}{U}{U}{U}'),
+      makeCard('b', 'Phyrexian White', ['W'], '{W/P}'),
+      makeCard('c', 'Monocolor Hybrid Black', ['B'], '{2/B}'),
+      makeCard('d', 'True Hybrid WU', ['W', 'U'], '{W/U}'),
+    ];
+    // Teysa: W=1, B=1; Phyrexian W=+1; MonoHybrid B=+1; TrueHybrid W=+0.5 (U ignored)
+    // Total W=2.5, B=2, U=0
+    const suggested = suggestBasicLands(mainboard, [cmdr], 14); // 14 - 4 - 1 = 9 basics
+    expect(suggested.Island).toBe(0);
+    expect(suggested.Mountain).toBe(0);
+    expect(suggested.Forest).toBe(0);
+    expect(suggested.Plains).toBe(5);
+    expect(suggested.Swamp).toBe(4);
+
+    // Colorless commander ignores off-color mainboard pips and suggests Wastes
+    const colorlessCmdr = makeCard('c1', 'Karn, Silver Golem', [], '{5}');
+    const colorlessSuggested = suggestBasicLands(
+      [makeCard('x', 'Counterspell', ['U'], '{U}{U}')],
+      [colorlessCmdr],
+      10,
+    );
+    expect(colorlessSuggested.Wastes).toBe(8);
+    expect(colorlessSuggested.Island).toBe(0);
+  });
 });

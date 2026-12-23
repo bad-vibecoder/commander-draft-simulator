@@ -42,6 +42,7 @@ export function useDraftClient() {
   const manualDisconnectRef = useRef(false);
   const connTargetRef = useRef<{ host: string; port: number; name: string } | null>(null);
   const sessionTokenRef = useRef<string | undefined>(undefined);
+  const hasJoinedSessionRef = useRef(false);
 
   useEffect(() => {
     window.desktopAPI
@@ -73,6 +74,7 @@ export function useDraftClient() {
       connTargetRef.current = { host, port, name };
 
       if (!isReconnect) {
+        hasJoinedSessionRef.current = false;
         setError(null);
         setStatus('connecting');
       } else {
@@ -109,6 +111,8 @@ export function useDraftClient() {
         try {
           const msg = JSON.parse(String(event.data)) as ServerToClientMessage;
           if (msg.type === 'state_update') {
+            hasJoinedSessionRef.current = true;
+            setError(null);
             setState(msg.state);
             sessionTokenRef.current = msg.state.self.sessionToken;
             localStorage.setItem(
@@ -119,6 +123,9 @@ export function useDraftClient() {
             setError(msg.message);
           } else if (msg.type === 'kicked') {
             manualDisconnectRef.current = true;
+            hasJoinedSessionRef.current = false;
+            sessionTokenRef.current = undefined;
+            connTargetRef.current = null;
             setError(msg.reason);
             setState(null);
             setStatus('disconnected');
@@ -133,12 +140,25 @@ export function useDraftClient() {
         // Error detail arrives on close
       };
 
-      ws.onclose = () => {
+      ws.onclose = (event) => {
         if (wsRef.current === ws) {
           wsRef.current = null;
         }
         if (manualDisconnectRef.current) {
           setStatus('disconnected');
+          return;
+        }
+        if (event.code === 4000) {
+          manualDisconnectRef.current = true;
+          setStatus('disconnected');
+          return;
+        }
+        if (!hasJoinedSessionRef.current) {
+          manualDisconnectRef.current = true;
+          setStatus('disconnected');
+          setError(
+            `Could not connect to ${host.trim()}:${port}. Check that the host is running and reachable.`,
+          );
           return;
         }
         setStatus('reconnecting');
@@ -203,7 +223,10 @@ export function useDraftClient() {
 
   const disconnect = useCallback(async () => {
     manualDisconnectRef.current = true;
+    hasJoinedSessionRef.current = false;
     clearReconnect();
+    sessionTokenRef.current = undefined;
+    connTargetRef.current = null;
     if (wsRef.current) {
       wsRef.current.close();
       wsRef.current = null;

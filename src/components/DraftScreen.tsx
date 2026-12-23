@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { CardInstance, ClientStateSnapshot } from '@shared/types';
 import { CardTile } from './CardTile';
 import { CardInspector } from './CardInspector';
@@ -6,6 +6,7 @@ import { CardInspector } from './CardInspector';
 interface DraftScreenProps {
   state: ClientStateSnapshot;
   error: string | null;
+  onClearError?: () => void;
   onSubmitPick: (instanceIds: string[]) => void;
 }
 
@@ -49,7 +50,7 @@ function sortCards(cards: CardInstance[], key: SortKey): CardInstance[] {
   });
 }
 
-export function DraftScreen({ state, error, onSubmitPick }: DraftScreenProps) {
+export function DraftScreen({ state, error, onClearError, onSubmitPick }: DraftScreenProps) {
   const pack = state.self.currentPack;
   const required = state.self.requiredPicks;
 
@@ -62,6 +63,20 @@ export function DraftScreen({ state, error, onSubmitPick }: DraftScreenProps) {
   const [poolOnlyCommanders, setPoolOnlyCommanders] = useState(false);
   const [poolSort, setPoolSort] = useState<SortKey>('color');
   const [secondsLeft, setSecondsLeft] = useState<number | null>(null);
+  const clockOffsetRef = useRef(0);
+
+  useEffect(() => {
+    clockOffsetRef.current = state.serverNowMs - Date.now();
+  }, [state.serverNowMs]);
+
+  const resolvedInspectedCard = useMemo(() => {
+    if (!inspectedCard) return null;
+    return (
+      pack?.cards.find((c) => c.instanceId === inspectedCard.instanceId) ??
+      state.self.pool.find((c) => c.instanceId === inspectedCard.instanceId) ??
+      inspectedCard
+    );
+  }, [inspectedCard, pack?.cards, state.self.pool]);
 
   // Reset selection when a new pack arrives
   useEffect(() => {
@@ -74,7 +89,8 @@ export function DraftScreen({ state, error, onSubmitPick }: DraftScreenProps) {
       return;
     }
     const tick = () => {
-      const diff = Math.max(0, Math.ceil((state.self.pickDeadlineMs! - Date.now()) / 1000));
+      const serverNow = Date.now() + clockOffsetRef.current;
+      const diff = Math.max(0, Math.ceil((state.self.pickDeadlineMs! - serverNow) / 1000));
       setSecondsLeft(diff);
     };
     tick();
@@ -165,7 +181,21 @@ export function DraftScreen({ state, error, onSubmitPick }: DraftScreenProps) {
         </div>
       </header>
 
-      {error && <div className="error-banner">{error}</div>}
+      {error && (
+        <div className="error-banner" role="alert">
+          <span>{error}</span>
+          {onClearError && (
+            <button
+              type="button"
+              className="error-dismiss"
+              aria-label="Dismiss error"
+              onClick={onClearError}
+            >
+              ×
+            </button>
+          )}
+        </div>
+      )}
 
       <div className="draft-body">
         <main className="draft-main">
@@ -299,10 +329,10 @@ export function DraftScreen({ state, error, onSubmitPick }: DraftScreenProps) {
         </main>
 
         <CardInspector
-          card={inspectedCard}
+          card={resolvedInspectedCard}
           actionLabel={
-            inspectedCard && pack?.cards.some((c) => c.instanceId === inspectedCard.instanceId)
-              ? selectedIds.includes(inspectedCard.instanceId)
+            resolvedInspectedCard && pack?.cards.some((c) => c.instanceId === resolvedInspectedCard.instanceId)
+              ? selectedIds.includes(resolvedInspectedCard.instanceId)
                 ? 'Deselect Card'
                 : selectedIds.length < required || required === 1
                   ? 'Select Card'
@@ -310,8 +340,8 @@ export function DraftScreen({ state, error, onSubmitPick }: DraftScreenProps) {
               : undefined
           }
           onAction={
-            inspectedCard && pack?.cards.some((c) => c.instanceId === inspectedCard.instanceId)
-              ? () => toggleCard(inspectedCard)
+            resolvedInspectedCard && pack?.cards.some((c) => c.instanceId === resolvedInspectedCard.instanceId)
+              ? () => toggleCard(resolvedInspectedCard)
               : undefined
           }
         />

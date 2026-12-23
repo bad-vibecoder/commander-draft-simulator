@@ -150,4 +150,48 @@ describe('DraftServer WebSocket Integration', () => {
       }
     }
   }, 15000);
+
+  it('closes unauthenticated WebSocket with code 4000 when join is rejected', async () => {
+    server = new DraftServer({
+      host: '127.0.0.1',
+      port: 0,
+      enableScryfall: false,
+    });
+    const port = await server.start();
+
+    const host = await connectClient(port);
+    openClients.push(host);
+    host.ws.send(JSON.stringify({ type: 'join', name: 'Host' }));
+    await host.waitFor((s) => s.players.length === 1);
+    host.ws.send(JSON.stringify({ type: 'update_config', config: { playerCount: 2 } }));
+    await host.waitFor((s) => s.config.playerCount === 2);
+
+    const guest = await connectClient(port);
+    openClients.push(guest);
+    guest.ws.send(JSON.stringify({ type: 'join', name: 'Guest' }));
+    await guest.waitFor((s) => s.players.length === 2);
+
+    // Third player should receive error and be closed with code 4000
+    const extraWs = new WebSocket(`ws://127.0.0.1:${port}`);
+    const result = await new Promise<{ errorMsg: string | null; closeCode: number }>((resolve, reject) => {
+      let errorMsg: string | null = null;
+      const timer = setTimeout(() => reject(new Error('Timed out waiting for close')), 4000);
+      extraWs.on('message', (data) => {
+        const msg = JSON.parse(data.toString()) as ServerToClientMessage;
+        if (msg.type === 'error') {
+          errorMsg = msg.message;
+        }
+      });
+      extraWs.once('close', (code) => {
+        clearTimeout(timer);
+        resolve({ errorMsg, closeCode: code });
+      });
+      extraWs.once('open', () => {
+        extraWs.send(JSON.stringify({ type: 'join', name: 'Extra' }));
+      });
+    });
+
+    expect(result.errorMsg).toMatch(/full/i);
+    expect(result.closeCode).toBe(4000);
+  });
 });

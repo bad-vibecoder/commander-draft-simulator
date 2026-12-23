@@ -27,6 +27,7 @@ export class DraftServer {
   private botTimer: NodeJS.Timeout | null = null;
   private pickTimerInterval: NodeJS.Timeout | null = null;
   private activeImportId = 0;
+  private activeImportAbort: AbortController | null = null;
 
   constructor(options: DraftServerOptions = {}) {
     this.engine = new DraftEngine();
@@ -43,7 +44,11 @@ export class DraftServer {
     }
 
     return new Promise((resolve, reject) => {
-      const wss = new WebSocketServer({ host: this.host, port: this.requestedPort });
+      const wss = new WebSocketServer({
+        host: this.host,
+        port: this.requestedPort,
+        maxPayload: 2 * 1024 * 1024,
+      });
 
       const onError = (err: Error) => {
         wss.close();
@@ -90,6 +95,10 @@ export class DraftServer {
       this.pickTimerInterval = null;
     }
     this.activeImportId++;
+    if (this.activeImportAbort) {
+      this.activeImportAbort.abort();
+      this.activeImportAbort = null;
+    }
 
     const wss = this.wss;
     this.wss = null;
@@ -262,6 +271,9 @@ export class DraftServer {
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Unexpected server error.';
       this.sendError(ws, message);
+      if (!this.wsToPlayer.has(ws)) {
+        ws.close(4000, message.slice(0, 120));
+      }
     }
   }
 
@@ -296,6 +308,11 @@ export class DraftServer {
 
   private resolveImportedCardsAsync(names: string[]): void {
     const importId = ++this.activeImportId;
+    if (this.activeImportAbort) {
+      this.activeImportAbort.abort();
+      this.activeImportAbort = null;
+    }
+
     if (!this.enableScryfall) {
       this.engine.setScryfallStatus({
         loading: false,
@@ -306,6 +323,9 @@ export class DraftServer {
       return;
     }
 
+    const controller = new AbortController();
+    this.activeImportAbort = controller;
+
     this.engine.setScryfallStatus({
       loading: true,
       resolved: 0,
@@ -314,19 +334,24 @@ export class DraftServer {
     });
 
     void this.scryfall
-      .resolveCardNames(names, (progress, newlyResolved) => {
-        if (importId !== this.activeImportId) return;
-        this.engine.mergeCardMetadata(newlyResolved);
-        this.engine.setScryfallStatus({
-          loading: true,
-          resolved: progress.resolved,
-          total: progress.total,
-          missing: progress.missing,
-        });
-        this.broadcastState();
-      })
+      .resolveCardNames(
+        names,
+        (progress, newlyResolved) => {
+          if (importId !== this.activeImportId || controller.signal.aborted) return;
+          this.engine.mergeCardMetadata(newlyResolved);
+          this.engine.setScryfallStatus({
+            loading: true,
+            resolved: progress.resolved,
+            total: progress.total,
+            missing: progress.missing,
+          });
+          this.broadcastState();
+        },
+        controller.signal,
+      )
       .then((result) => {
-        if (importId !== this.activeImportId) return;
+        if (importId !== this.activeImportId || controller.signal.aborted) return;
+        this.activeImportAbort = null;
         this.engine.mergeCardMetadata(result.catalog);
         this.engine.setScryfallStatus({
           loading: false,
@@ -337,7 +362,8 @@ export class DraftServer {
         this.broadcastState();
       })
       .catch(() => {
-        if (importId !== this.activeImportId) return;
+        if (importId !== this.activeImportId || controller.signal.aborted) return;
+        this.activeImportAbort = null;
         this.engine.setScryfallStatus({
           loading: false,
           resolved: 0,

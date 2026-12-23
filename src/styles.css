@@ -67,6 +67,20 @@ textarea:focus {
   font-size: 12px;
 }
 
+.kbd {
+  display: inline-block;
+  padding: 1px 5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--gold-strong);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  vertical-align: baseline;
+}
+
 /* === Buttons === */
 .btn {
   border: 1px solid transparent;
@@ -120,6 +134,17 @@ textarea:focus {
   background: rgba(227, 160, 8, 0.2);
   border-color: var(--amber);
   color: #f6c95e;
+}
+
+.btn-danger {
+  background: rgba(248, 81, 73, 0.2);
+  border-color: var(--red);
+  color: #ff9f9a;
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: rgba(248, 81, 73, 0.32);
+  color: #ffd5d2;
 }
 
 .btn-lg {
@@ -215,12 +240,33 @@ textarea:focus {
 }
 
 .error-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
   background: rgba(248, 81, 73, 0.14);
   border: 1px solid rgba(248, 81, 73, 0.45);
   color: #ffb3ae;
   padding: 9px 14px;
   border-radius: 8px;
   margin: 8px 16px;
+}
+
+.error-dismiss {
+  background: transparent;
+  border: none;
+  color: #ffb3ae;
+  font-size: 18px;
+  line-height: 1;
+  padding: 0 4px;
+  cursor: pointer;
+  flex-shrink: 0;
+  opacity: 0.8;
+}
+
+.error-dismiss:hover {
+  opacity: 1;
+  color: #ffffff;
 }
 
 .reconnect-banner {
@@ -526,9 +572,185 @@ textarea:focus {
   transition: width 0.25s ease;
 }
 
+/* === App Shell & Session Menu Bar === */
+.app-shell {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.app-content {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+}
+
+.app-menubar {
+  height: 34px;
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: #0a0d12;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+  user-select: none;
+  z-index: 40;
+}
+
+.menubar-left,
+.menubar-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.menubar-brand {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--gold);
+  letter-spacing: 0.03em;
+  padding-right: 4px;
+}
+
+.menubar-menu-wrap {
+  position: relative;
+}
+
+.menubar-trigger {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  padding: 3px 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.menubar-trigger:hover,
+.menubar-trigger.active {
+  background: var(--bg-hover);
+  border-color: var(--border);
+}
+
+.menubar-dropdown {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  min-width: 220px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 4px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.menubar-dropdown-item {
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: none;
+  border-radius: 5px;
+  padding: 7px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.menubar-dropdown-item:hover {
+  background: var(--bg-hover);
+}
+
+.menubar-dropdown-item.danger {
+  color: #ff9f9a;
+}
+
+.menubar-dropdown-item.danger:hover {
+  background: rgba(248, 81, 73, 0.18);
+  color: #ffd5d2;
+}
+
+.menubar-divider {
+  height: 1px;
+  background: var(--border);
+  margin: 3px 4px;
+}
+
+.menubar-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.menubar-leave-btn {
+  background: transparent;
+  border: 1px solid rgba(248, 81, 73, 0.45);
+  border-radius: 5px;
+  padding: 3px 9px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #ff9f9a;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.menubar-leave-btn:hover {
+  background: rgba(248, 81, 73, 0.2);
+  border-color: var(--red);
+  color: #ffd5d2;
+}
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.65);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  z-index: 200;
+}
+
+.modal-card {
+  width: 100%;
+  max-width: 420px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.6);
+}
+
+.modal-card h3 {
+  margin: 0 0 8px;
+  font-size: 17px;
+}
+
+.modal-card p {
+  line-height: 1.5;
+  margin-bottom: 18px;
+}
+
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
 /* === Draft & Deckbuilder Shell === */
 .draft-screen,
 .deckbuilder-screen {
+  flex: 1;
+  min-height: 0;
   height: 100%;
   display: flex;
   flex-direction: column;

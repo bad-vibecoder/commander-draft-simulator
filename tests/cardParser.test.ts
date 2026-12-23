@@ -62,4 +62,62 @@ describe('parseCardList', () => {
       'Swords to Plowshares',
     ]);
   });
+
+  it('handles UTF-8 BOM CSV, quoted multiline notes, and skips maybeboard rows', () => {
+    const csv = `\uFEFFname,Quantity,Maybeboard,Notes
+"Sol Ring",1,false,"Great ramp
+staple"
+"Counterspell",1,true,"Cut card"
+"sol ring",1,false,""`;
+
+    const result = parseCardList(csv, 'cube.csv');
+    expect(result.format).toBe('csv');
+    expect(result.totalCards).toBe(2);
+    expect(result.entries).toEqual([{ name: 'Sol Ring', count: 2 }]);
+  });
+
+  it('ignores .cod token/maybe zones and decodes numeric XML entities', () => {
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<cockatrice_deck version="1">
+  <zone name="main">
+    <card number="1" name="Lim-D&#251;l&#x27;s Vault"/>
+    <card number="1" name="Sol Ring"/>
+  </zone>
+  <zone name="side">
+    <card number="1" name="Teysa Karlov"/>
+  </zone>
+  <zone name="tokens">
+    <card number="5" name="Treasure"/>
+  </zone>
+  <zone name="maybeboard">
+    <card number="1" name="Cut Card"/>
+  </zone>
+</cockatrice_deck>`;
+
+    const result = parseCardList(xml, 'deck.cod');
+    expect(result.format).toBe('cod');
+    expect(result.totalCards).toBe(3);
+    const byName = new Map(result.entries.map((e) => [e.name, e.count]));
+    expect(byName.get("Lim-Dûl's Vault")).toBe(1);
+    expect(byName.get('Sol Ring')).toBe(1);
+    expect(byName.get('Teysa Karlov')).toBe(1);
+    expect(byName.has('Treasure')).toBe(false);
+    expect(byName.has('Cut Card')).toBe(false);
+  });
+
+  it('deduplicates plain text case-insensitively and strips Moxfield tags and star markers', () => {
+    const raw = `
+      1 Sol Ring (CMR) 332 ★ #Ramp #Artifact
+      1 sol ring (C21) 263 *F* #FastMana
+      1 Arcane Signet ★
+    `;
+
+    const result = parseCardList(raw);
+    expect(result.format).toBe('text');
+    expect(result.totalCards).toBe(3);
+    expect(result.entries).toEqual([
+      { name: 'Sol Ring', count: 2 },
+      { name: 'Arcane Signet', count: 1 },
+    ]);
+  });
 });
